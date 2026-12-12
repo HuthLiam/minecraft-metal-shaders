@@ -1562,6 +1562,138 @@ static void checkPlayerLight(GiPixel *s, GiState *g, Enc *enc, id<MTLTexture> sc
 	if (!failures) printf("PASS the player's model in GI's entity trace: shadow, bounce, held light, switch off\n");
 }
 
+// GI_PLAYER_MOTION_ONLY: how fast the filtered picture follows the player's model as it moves in front of a lamp, under
+// the compute filter (part (a)'s night scene: a lamp behind a player-sized box, the wall in front). The box stands at A for
+// GI_PM_SETTLE frames (long enough for settled texels to skip under the young paths), then at B, one block over, for
+// GI_PM_AFTER frames. For the wall texels in A's umbra only and in B's umbra only, the filtered luminance after the move is
+// printed as the share of the way from its level before the move to its level at the end (1: caught up). GI_PM_YOUNG sets
+// the young paths' mode (0 off, 3 both parts), GI_PM_BUDGET their budget in percent, GI_PM_LAMPS 2 adds a second lamp off
+// to the side (more than one placed light in reach).
+static void checkPlayerMotion(GiPixel *s, GiState *g, Enc *enc, id<MTLTexture> scene, id<MTLTexture> depth, GiPixelParams p,
+                              GiCell *cells, GiParams *gp) {
+	int n = gp->info[0], w = (int)scene.width, h = (int)scene.height;
+	check(n == 32, "the motion fixture uses the 32-block scene");
+	const int settle = getenv("GI_PM_SETTLE") ? atoi(getenv("GI_PM_SETTLE")) : 200;
+	const int after = getenv("GI_PM_AFTER") ? atoi(getenv("GI_PM_AFTER")) : 160;
+	const int young = getenv("GI_PM_YOUNG") ? atoi(getenv("GI_PM_YOUNG")) : 0;
+	const float budget = getenv("GI_PM_BUDGET") ? (float)atof(getenv("GI_PM_BUDGET")) / 100 : 0;
+	const int lamps = getenv("GI_PM_LAMPS") ? atoi(getenv("GI_PM_LAMPS")) : 1;
+	const uint8_t whiteSkin[4] = {255, 255, 255, 255};
+	id<MTLTexture> white = playerTexture(enc->ctx->device, MTLPixelFormatRGBA8Unorm_sRGB, 1, 1, whiteSkin);
+	WrPixel *ids = calloc((size_t)w * h, sizeof(WrPixel));
+	simd_float4x4 proj = p.projection;
+	p.grid = (simd_float4){-16.5f, -12, -24, n};
+	p.settings = (simd_float4){1, 0, 2, 3};
+	p.sun = p.sky = (simd_float4){0};
+	p.lightDir = (simd_float4){0, 1, 0, 0};
+	p.movers = (simd_uint4){0, 1, 0, 1};
+	simd_float3 camera = {16.5f, 12, 24};
+	simd_float4x4 view = wrPitch(10), viewProj = simd_mul(proj, view);
+	p.view = view;
+	p.invViewProj = simd_inverse(viewProj);
+	p.prevViewProj = viewProj;
+	memset(cells, 0, (size_t)n * n * n * sizeof(*cells));
+	for (int zc = 0; zc < n; zc++)
+		for (int y = 0; y < n; y++)
+			for (int x = 0; x < n; x++) {
+				GiCell *c = cells + giIndex(x, y, zc, n);
+				if (!(y <= 7 || (zc == 4 && y < 21))) continue;
+				c->albedo[0] = c->albedo[1] = c->albedo[2] = .6f;
+				c->albedo[3] = 1;
+			}
+	simd_float3 lampCell = {16, 9, 14};
+	for (int l = 0; l < lamps; l++) {
+		GiCell *lamp = cells + giIndex((int)lampCell.x - 9 * l, (int)lampCell.y, (int)lampCell.z, n);
+		lamp->albedo[0] = lamp->albedo[1] = lamp->albedo[2] = .5f;
+		lamp->albedo[3] = 1;
+		lamp->emission[0] = lamp->emission[1] = lamp->emission[2] = 8;
+	}
+	publish(g, cells, gp);
+	PlayerShadowCase a = {lampCell + .5f, {16.2f, 8, 9.85f}, {16.8f, 9.8f, 10.15f}};
+	PlayerShadowCase b = {lampCell + .5f, a.lo + (simd_float3){1, 0, 0}, a.hi + (simd_float3){1, 0, 0}};
+	PlayerVertex va[24], vb[24];
+	playerLightBox(va, a.lo, a.hi, camera);
+	playerLightBox(vb, b.lo, b.hi, camera);
+	GiPlayerDrawInput draw = {(uint64_t)(uintptr_t)white, 0, 6, .1f, 0};
+	mc_gipixel_young_paths(s, young);
+	mc_gipixel_young_budget(s, budget);
+	float *opaque = wrRaster(enc, s, scene, depth, cells, n, &p, viewProj, false, 1, false, ids);
+	// The trace texels of each region: 0 in A's umbra and lit with B, 1 the reverse.
+	int sw = s->w, sh = s->h;
+	int8_t *region = malloc((size_t)sw * sh);
+	int counts[2] = {0};
+	for (int ty = 0; ty < sh; ty++)
+		for (int tx = 0; tx < sw; tx++) {
+			int rx = (int)((tx + .5f) * w / sw), ry = (int)((ty + .5f) * h / sh);
+			float zz = opaque[ry * w + rx];
+			region[ty * sw + tx] = -1;
+			if (zz <= 0) continue;
+			float q[3];
+			wrUnproject(&p, rx + .5f, ry + .5f, zz, q);
+			double point[3] = {q[0] - p.grid.x, q[1] - p.grid.y, q[2] - p.grid.z};
+			int ca = playerShadowClass(point, ids[ry * w + rx], &a), cb = playerShadowClass(point, ids[ry * w + rx], &b);
+			int r = ca == 0 && cb == 1 ? 0 : ca == 1 && cb == 0 ? 1 : -1;
+			region[ty * sw + tx] = (int8_t)r;
+			if (r >= 0) counts[r]++;
+		}
+	free(opaque);
+	const int total = settle + after;
+	double *series = calloc((size_t)total * 2, sizeof(double));
+	uint32_t schedule = 0;
+	for (int f = 0; f < total; f++) @autoreleasepool {
+		free(wrRaster(enc, s, scene, depth, cells, n, &p, viewProj, false, 1, false, ids));
+		mc_gipixel_actor_begin(s, 1);
+		check(mc_gipixel_player_set(s, f < settle ? va : vb, 6, &draw, 1, 0) == 1, "model kept for the motion fixture");
+		mc_gipixel_player_look(s, 4);
+		p.control = (simd_uint4){1, 2, 30000 + f, f == 0};
+		check(mc_gipixel_resolve(s, g, enc, scene, depth, &p) == 3, "compute-filtered resolve with the player in the light");
+		schedule |= s->youngSchedule;
+		id<MTLTexture> out = s->output;
+		float *v = pixels(enc, out);
+		int ow = (int)out.width, oh = (int)out.height;
+		double sums[2] = {0};
+		for (int ty = 0; ty < sh; ty++)
+			for (int tx = 0; tx < sw; tx++) {
+				int r = region[ty * sw + tx];
+				if (r < 0) continue;
+				int ox = tx * ow / sw, oy = ty * oh / sh;
+				const float *t = v + 4 * (oy * ow + ox);
+				sums[r] += .2126 * t[0] + .7152 * t[1] + .0722 * t[2];
+			}
+		free(v);
+		for (int r = 0; r < 2; r++) series[2 * f + r] = counts[r] ? sums[r] / counts[r] : 0;
+	}
+	printf("PLAYER_MOTION young paths %d, budget %.0f%%, %d lamp%s, schedule flags seen %u; texels: A only %d, B only %d\n", young,
+	       100 * budget, lamps, lamps > 1 ? "s" : "", schedule, counts[0], counts[1]);
+	for (int r = 0; r < 2; r++) {
+		double before = 0, end = 0;
+		for (int f = settle - 8; f < settle; f++) before += series[2 * f + r] / 8;
+		for (int f = total - 8; f < total; f++) end += series[2 * f + r] / 8;
+		printf("PLAYER_MOTION %s: before %.5f, end %.5f; share of the way after +1 +2 +4 +8 +16 +32 +64:", r ? "B's umbra (darkens)" : "A's umbra (brightens)",
+		       before, end);
+		const int at[] = {1, 2, 4, 8, 16, 32, 64};
+		for (int i = 0; i < 7; i++) {
+			int f = settle - 1 + at[i];
+			if (f >= total) break;
+			printf(" %.3f", fabs(end - before) > 1e-9 ? (series[2 * f + r] - before) / (end - before) : 1);
+		}
+		int caught = -1;
+		for (int f = settle; f < total; f++)
+			if (fabs(end - before) > 1e-9 && (series[2 * f + r] - before) / (end - before) >= .8) { caught = f - settle + 1; break; }
+		printf("; 80%% after %d frames\n", caught);
+	}
+	fflush(stdout);
+	free(series);
+	free(region);
+	mc_gipixel_young_paths(s, 0);
+	mc_gipixel_young_budget(s, 0);
+	mc_gipixel_player_look(s, 0);
+	mc_gipixel_actor_begin(s, 0);
+	mc_gipixel_player_set(s, NULL, 0, NULL, 0, 0);
+	[white release];
+	free(ids);
+}
+
 // GI_PLAYER_LIGHT_COST: what the player's model in GI's entity trace adds, in ABBA blocks over the lamp-lit wall of
 // GI_PLAYER_LIGHT_ONLY (a): the trace stage, the model-structure builds ("refit" in the readout) and the GI total, with a
 // 384-quad figure recorded into the actors (look bit 2) against none. Both sides run with the actor path on, so the

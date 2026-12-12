@@ -1304,6 +1304,10 @@ int main(int argc, char **argv) {
 			checkPlayerLightCost(s, g, &enc, scene, depth, p, cells, &gp);
 			return 0;
 		}
+		if (getenv("GI_PLAYER_MOTION_ONLY")) {
+			checkPlayerMotion(s, g, &enc, scene, depth, p, cells, &gp);
+			return 0;
+		}
 		if (getenv("GI_PLAYER_LIGHT_ONLY")) {
 			checkPlayerLight(s, g, &enc, scene, depth, p, cells, &gp, z);
 			return 0;
