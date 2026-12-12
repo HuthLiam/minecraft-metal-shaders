@@ -1568,7 +1568,10 @@ static void checkPlayerLight(GiPixel *s, GiState *g, Enc *enc, id<MTLTexture> sc
 // GI_PM_AFTER frames. For the wall texels in A's umbra only and in B's umbra only, the filtered luminance after the move is
 // printed as the share of the way from its level before the move to its level at the end (1: caught up). GI_PM_YOUNG sets
 // the young paths' mode (0 off, 3 both parts), GI_PM_BUDGET their budget in percent, GI_PM_LAMPS 2 adds a second lamp off
-// to the side (more than one placed light in reach).
+// to the side (more than one placed light in reach). GI_PM_SHADE=0 turns mcopt.shade.ptgi.test.entityShade off (on by default,
+// as in the game). It also prints the noise with the box standing (the last 64 frames at A): the frame-to-frame spread of
+// each texel's filtered luminance over its mean, averaged over A's umbra and over its penumbra. With the switch on (the
+// default) it fails unless both regions come 80% of the way within GI_PM_BOUND frames (8).
 static void checkPlayerMotion(GiPixel *s, GiState *g, Enc *enc, id<MTLTexture> scene, id<MTLTexture> depth, GiPixelParams p,
                               GiCell *cells, GiParams *gp) {
 	int n = gp->info[0], w = (int)scene.width, h = (int)scene.height;
@@ -1578,6 +1581,9 @@ static void checkPlayerMotion(GiPixel *s, GiState *g, Enc *enc, id<MTLTexture> s
 	const int young = getenv("GI_PM_YOUNG") ? atoi(getenv("GI_PM_YOUNG")) : 0;
 	const float budget = getenv("GI_PM_BUDGET") ? (float)atof(getenv("GI_PM_BUDGET")) / 100 : 0;
 	const int lamps = getenv("GI_PM_LAMPS") ? atoi(getenv("GI_PM_LAMPS")) : 1;
+	const int shade = getenv("GI_PM_SHADE") ? atoi(getenv("GI_PM_SHADE")) : 1;
+	const int bound = getenv("GI_PM_BOUND") ? atoi(getenv("GI_PM_BOUND")) : 8;
+	mc_gipixel_entity_shade(s, shade);
 	const uint8_t whiteSkin[4] = {255, 255, 255, 255};
 	id<MTLTexture> white = playerTexture(enc->ctx->device, MTLPixelFormatRGBA8Unorm_sRGB, 1, 1, whiteSkin);
 	WrPixel *ids = calloc((size_t)w * h, sizeof(WrPixel));
@@ -1618,9 +1624,10 @@ static void checkPlayerMotion(GiPixel *s, GiState *g, Enc *enc, id<MTLTexture> s
 	mc_gipixel_young_paths(s, young);
 	mc_gipixel_young_budget(s, budget);
 	float *opaque = wrRaster(enc, s, scene, depth, cells, n, &p, viewProj, false, 1, false, ids);
-	// The trace texels of each region: 0 in A's umbra and lit with B, 1 the reverse.
+	// The trace texels of each region: 0 in A's umbra and lit with B, 1 the reverse; for the noise, 2 A's umbra and 3 its
+	// penumbra (the wall where some of the lamp is hidden by the box at A and some not).
 	int sw = s->w, sh = s->h;
-	int8_t *region = malloc((size_t)sw * sh);
+	int8_t *region = malloc((size_t)sw * sh), *still = malloc((size_t)sw * sh);
 	int counts[2] = {0};
 	for (int ty = 0; ty < sh; ty++)
 		for (int tx = 0; tx < sw; tx++) {
@@ -1634,11 +1641,14 @@ static void checkPlayerMotion(GiPixel *s, GiState *g, Enc *enc, id<MTLTexture> s
 			int ca = playerShadowClass(point, ids[ry * w + rx], &a), cb = playerShadowClass(point, ids[ry * w + rx], &b);
 			int r = ca == 0 && cb == 1 ? 0 : ca == 1 && cb == 0 ? 1 : -1;
 			region[ty * sw + tx] = (int8_t)r;
+			bool wall = ids[ry * w + rx].cell >= 0 && fabs(point[2] - 5) <= .01;
+			still[ty * sw + tx] = (int8_t)(!wall ? -1 : ca == 0 ? 2 : ca == -1 ? 3 : -1);
 			if (r >= 0) counts[r]++;
 		}
 	free(opaque);
-	const int total = settle + after;
+	const int total = settle + after, held = settle < 64 ? settle : 64;
 	double *series = calloc((size_t)total * 2, sizeof(double));
+	double *sum = calloc((size_t)sw * sh * 2, sizeof(double)); // per texel, over the last frames at A: luminance and its square
 	uint32_t schedule = 0;
 	for (int f = 0; f < total; f++) @autoreleasepool {
 		free(wrRaster(enc, s, scene, depth, cells, n, &p, viewProj, false, 1, false, ids));
@@ -1660,11 +1670,30 @@ static void checkPlayerMotion(GiPixel *s, GiState *g, Enc *enc, id<MTLTexture> s
 				const float *t = v + 4 * (oy * ow + ox);
 				sums[r] += .2126 * t[0] + .7152 * t[1] + .0722 * t[2];
 			}
+		if (f >= settle - held && f < settle)
+			for (int i = 0; i < sw * sh; i++) {
+				if (still[i] < 0) continue;
+				const float *t = v + 4 * ((i / sw) * oh / sh * ow + (i % sw) * ow / sw);
+				double y = .2126 * t[0] + .7152 * t[1] + .0722 * t[2];
+				sum[2 * i] += y;
+				sum[2 * i + 1] += y * y;
+			}
 		free(v);
 		for (int r = 0; r < 2; r++) series[2 * f + r] = counts[r] ? sums[r] / counts[r] : 0;
 	}
-	printf("PLAYER_MOTION young paths %d, budget %.0f%%, %d lamp%s, schedule flags seen %u; texels: A only %d, B only %d\n", young,
-	       100 * budget, lamps, lamps > 1 ? "s" : "", schedule, counts[0], counts[1]);
+	printf("PLAYER_MOTION entity shade %d, young paths %d, budget %.0f%%, %d lamp%s, schedule flags seen %u; texels: A only %d, B only %d\n",
+	       shade, young, 100 * budget, lamps, lamps > 1 ? "s" : "", schedule, counts[0], counts[1]);
+	double noise[2] = {0};
+	int noisy[2] = {0};
+	for (int i = 0; i < sw * sh; i++) {
+		if (still[i] < 0) continue;
+		double mean = sum[2 * i] / held, spread = sqrt(fmax(sum[2 * i + 1] / held - mean * mean, 0));
+		if (mean <= 1e-6) continue;
+		noise[still[i] - 2] += spread / mean;
+		noisy[still[i] - 2]++;
+	}
+	printf("PLAYER_MOTION noise with the box standing (last %d frames at A, spread over mean): umbra %.4f (%d texels), penumbra %.4f (%d texels)\n",
+	       held, noisy[0] ? noise[0] / noisy[0] : 0, noisy[0], noisy[1] ? noise[1] / noisy[1] : 0, noisy[1]);
 	for (int r = 0; r < 2; r++) {
 		double before = 0, end = 0;
 		for (int f = settle - 8; f < settle; f++) before += series[2 * f + r] / 8;
@@ -1681,15 +1710,20 @@ static void checkPlayerMotion(GiPixel *s, GiState *g, Enc *enc, id<MTLTexture> s
 		for (int f = settle; f < total; f++)
 			if (fabs(end - before) > 1e-9 && (series[2 * f + r] - before) / (end - before) >= .8) { caught = f - settle + 1; break; }
 		printf("; 80%% after %d frames\n", caught);
+		if (shade) check(caught > 0 && caught <= bound, "an entity's shadow from a placed light follows it within the bound (GI_PM_BOUND)");
 	}
+	if (shade) printf("PASS a moving entity's shadow from a placed lamp follows within %d frames\n", bound);
 	fflush(stdout);
 	free(series);
+	free(sum);
+	free(still);
 	free(region);
 	mc_gipixel_young_paths(s, 0);
 	mc_gipixel_young_budget(s, 0);
 	mc_gipixel_player_look(s, 0);
 	mc_gipixel_actor_begin(s, 0);
 	mc_gipixel_player_set(s, NULL, 0, NULL, 0, 0);
+	mc_gipixel_entity_shade(s, 0);
 	[white release];
 	free(ids);
 }
@@ -1756,6 +1790,8 @@ static void checkPlayerLightCost(GiPixel *s, GiState *g, Enc *enc, id<MTLTexture
 	GiPlayerDrawInput draw = {(uint64_t)(uintptr_t)t, 0, QUADS, .5f, 0};
 	// Side A's actors: none (GI_PLAYER_LIGHT_COST_ACTORS=0), else one small static box away from everything.
 	bool actorsA = !getenv("GI_PLAYER_LIGHT_COST_ACTORS") || atoi(getenv("GI_PLAYER_LIGHT_COST_ACTORS")) != 0;
+	// GI_PLAYER_LIGHT_COST_SHADE=1: the figure on both sides, standing still, side B with mcopt.shade.ptgi.test.entityShade
+	bool shadeCost = getenv("GI_PLAYER_LIGHT_COST_SHADE") != NULL;
 	PlayerVertex stand[24];
 	playerLightBox(stand, (simd_float3){2, 8, 20} - camera, (simd_float3){2.2f, 8.2f, 20.2f} - camera, (simd_float3){0, 0, 0});
 	GiPlayerDrawInput standDraw = {(uint64_t)(uintptr_t)t, 0, 6, .5f, 0};
@@ -1770,11 +1806,18 @@ static void checkPlayerLightCost(GiPixel *s, GiState *g, Enc *enc, id<MTLTexture
 		for (int warm = 0; warm < (b < 0 ? 2 : 1); warm++)
 			for (int i = 0; i < frames; i++) {
 				int side = b < 0 ? warm : with;
+				if (shadeCost) { // (both sides: the figure standing still; B with the entity shade switch)
+					mc_gipixel_entity_shade(s, side);
+					mc_gipixel_actor_begin(s, 1);
+					check(mc_gipixel_player_set(s, v, QUADS, &draw, 1, 0) == 1, "figure kept");
+					mc_gipixel_player_look(s, 4);
+				} else {
 				mc_gipixel_actor_begin(s, side || actorsA);
 				if (side) check(mc_gipixel_player_set(s, playerCostPose(v, pose, QUADS, p.control.z + 1), QUADS, &draw, 1, 0) == 1, "figure kept");
 				else if (actorsA) check(mc_gipixel_player_set(s, stand, 6, &standDraw, 1, 0) == 1, "stand-in kept");
 				else mc_gipixel_player_set(s, NULL, 0, NULL, 0, 0);
 				mc_gipixel_player_look(s, side || actorsA ? 4 : 0);
+				}
 				p.control.z++;
 				p.control.w = 0;
 				if (b >= 0) {
@@ -1796,12 +1839,13 @@ static void checkPlayerLightCost(GiPixel *s, GiState *g, Enc *enc, id<MTLTexture
 			}
 	}
 	mc_gi_timing_enable(0);
+	mc_gipixel_entity_shade(s, 0);
 	mc_gipixel_player_look(s, 0);
 	mc_gipixel_actor_begin(s, 0);
 	mc_gipixel_player_set(s, NULL, 0, NULL, 0, 0);
 	const char *names[3] = {"trace stage", "model builds", "GI total"};
 	printf("PLAYER_LIGHT_COST grid %dx%d, figure of %d quads in the entity trace against %s, %d frames per side in ABBA blocks\n",
-	       s->w, s->h, QUADS, actorsA ? "a 6-quad stand-in" : "no actors", count[1]);
+	       s->w, s->h, QUADS, shadeCost ? "itself without entityShade (standing still)" : actorsA ? "a 6-quad stand-in" : "no actors", count[1]);
 	for (int m = 0; m < 3; m++) {
 		float without[3], with[3];
 		wrQuartiles(stage[0][m], count[0], without);
