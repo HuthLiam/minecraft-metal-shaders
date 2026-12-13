@@ -23,7 +23,8 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-enum { GI_ARCHIVE_MAX_BYTES = 192 * 1024 * 1024, GI_ARCHIVE_TRIES = 3 };
+// The limit holds the largest warm-up there can be: its list ends at GI_WARM_MAX pipelines, of about 0.65 MB each.
+enum { GI_ARCHIVE_MAX_BYTES = 1024 * 1024 * 1024, GI_ARCHIVE_TRIES = 3 };
 static os_unfair_lock giArchiveLock = OS_UNFAIR_LOCK_INIT;
 static _Atomic int giArchiveAdded; // pipelines added since the last save
 static bool giArchiveSuspended; // oversized output or failed saves: stop growing or serializing this session's archive
@@ -199,7 +200,7 @@ int mc_gipixel_archive_save(void) {
 			} else if (used) {
 				for (NSString *key in used) if (!giArchiveUsed[key]) giArchiveUsed[key] = used[key]; // (for the next save's rewrite)
 			}
-			fprintf(stderr, "[mcopt] GI binary archive not written: %s%s\n", regular && st.st_size > GI_ARCHIVE_MAX_BYTES ? "over 192 MiB" :
+			fprintf(stderr, "[mcopt] GI binary archive not written: %s%s\n", regular && st.st_size > GI_ARCHIVE_MAX_BYTES ? "over its size limit" :
 			        (error.localizedDescription.UTF8String ?: "temporary file check or rename failed"), giArchiveSuspended ? "; writes suspended" : "");
 		}
 		os_unfair_lock_unlock(&giArchiveLock);
