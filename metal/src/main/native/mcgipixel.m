@@ -2336,7 +2336,7 @@ static void giActorShadeMovers(GiPixel *s, const GiScene *g, const GiPixelParams
 				lamps[m * GI_ACTOR_LAMPS + k] = lamps[m * GI_ACTOR_LAMPS + k - 1];
 			}
 			best[k] = score;
-			lamps[m * GI_ACTOR_LAMPS + k] = (simd_float4){at.x, at.y, at.z, 1};
+			lamps[m * GI_ACTOR_LAMPS + k] = (simd_float4){at.x, at.y, at.z, MAX(MAX(power.x, power.y), MAX(power.z, 1e-6f))};
 		}
 	}
 	giActorsSetLamps(s->actors, lamps);
