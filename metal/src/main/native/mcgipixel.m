@@ -84,7 +84,9 @@ enum : GiRayFlags {
 	// mcopt.shade.ptgi.test.playerFeet (mc_gipixel_player_feet, on by default): in first person, rays leaving from under the
 	// player's feet pass through its model (the entity cutout built with function constant 141, gi_entity_cutout), set only
 	// with the model in the trace
-	GI_RAY_PLAYER_FEET = 1ull << 37
+	GI_RAY_PLAYER_FEET = 1ull << 37,
+	// Above every flag, moved with a new highest one: a remembered record with a flag from here up is dropped (mcgihold.h)
+	GI_RAY_FLAGS_END = GI_RAY_PLAYER_FEET << 1
 };
 typedef enum { GI_DIFFUSE_KERNEL, GI_MIRROR_KERNEL, GI_SOLAR_KERNEL, GI_LIGHT_KERNEL, GI_HIGHLIGHT_KERNEL, GI_SHAFT_KERNEL, GI_ROUGH_KERNEL, GI_WATER_KERNEL, GI_WATER_LIGHT_KERNEL, GI_WATER_RESOLVE_KERNEL,
 	GI_GLASS_KERNEL, GI_GLASS_LIGHT_KERNEL, GI_RESERVOIR_KERNEL, GI_RESERVOIR_HISTORY_KERNEL, GI_REFRACT_KERNEL, GI_TRANSLUCENT_KERNEL, GI_CACHE_KERNEL } GiRayKernel;

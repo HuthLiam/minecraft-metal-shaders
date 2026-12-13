@@ -239,10 +239,48 @@ static uint32_t levelFeatures(int level) {
 	uint32_t f = GI_WARM_SINGLE | GI_WARM_PREPARED | GI_WARM_LOOK | GI_WARM_SOLAR | GI_WARM_YOUNG_CLAMP | GI_WARM_PANE;
 	if (level >= 1) f |= GI_WARM_YOUNG | GI_WARM_YOUNG_SKIP;
 	if (level >= 2) f |= GI_WARM_ACTORS | GI_WARM_ENTITY_LIGHTS | GI_WARM_WATER | GI_WARM_GLASS | GI_WARM_PLAYER | GI_WARM_HIGHLIGHTS |
-	                     GI_WARM_MIRROR_MOBS | GI_WARM_MIRROR_HITS | GI_WARM_LIGHT_CACHE | GI_WARM_LIGHT_CACHE_BOUNCE;
+	                     GI_WARM_MIRROR_MOBS | GI_WARM_MIRROR_HITS | GI_WARM_LIGHT_CACHE | GI_WARM_LIGHT_CACHE_BOUNCE |
+	                     GI_WARM_ACTOR_SHADE | GI_WARM_PLAYER_FEET; // ("Your body" from Balanced; both test switches on by default)
 	if (level >= 3) f |= GI_WARM_ROUGH | GI_WARM_PAIRED | GI_WARM_MATERIALS | GI_WARM_MIRRORS | GI_WARM_CLOUD_SUN | GI_WARM_RESERVOIRS | GI_WARM_MANY;
 	if (level >= 4) f |= GI_WARM_DISTANT;
 	return f;
+}
+
+// What a frame with traced entities asks for beyond the census's records, as giPixelTrace sets it, independent of the
+// census: with the entity history an entity's shadow from placed lamps (GI_RAY_ACTOR_SHADE, mcopt.shade.ptgi.test.entityShade)
+// and, in first person with the player's model in the trace, the ground under its feet (GI_RAY_PLAYER_FEET, test.playerFeet,
+// also the reuse passes'), asked for with every deferred constant these settings turn on (giRayVariant). From each census
+// record with models and all of those constants, the first-person and the third-person frame's record where it differs; none
+// with both switches off. warmed= builds them after the warm-up: each must come from the cache.
+static int entityFrameRecords(uint32_t features, const uint64_t *census, int n, uint64_t *out) {
+	const GiRayFlags deferred = GI_RAY_SECOND_PAIR | GI_RAY_MANY_LIGHTS | GI_RAY_LOOK_CLOUD_SUN | GI_RAY_LEAF_LIGHT | GI_RAY_LIGHT_CACHE |
+	                            GI_RAY_LIGHT_CACHE_BOUNCE;
+	GiRayFlags on = (features & GI_WARM_PAIRED ? GI_RAY_SECOND_PAIR : 0) | (features & GI_WARM_MANY ? GI_RAY_MANY_LIGHTS : 0) |
+	                (features & GI_WARM_CLOUD_SUN ? GI_RAY_LOOK_CLOUD_SUN : 0) | (features & GI_WARM_LEAF ? GI_RAY_LEAF_LIGHT : 0) |
+	                (features & GI_WARM_LIGHT_CACHE ? GI_RAY_LIGHT_CACHE : 0) |
+	                ((features & GI_WARM_LIGHT_CACHE) && (features & GI_WARM_LIGHT_CACHE_BOUNCE) ? GI_RAY_LIGHT_CACHE_BOUNCE : 0);
+	GiRayFlags shade = features & GI_WARM_ACTOR_SHADE ? GI_RAY_ACTOR_SHADE : 0, feet = features & GI_WARM_PLAYER_FEET ? GI_RAY_PLAYER_FEET : 0;
+	int m = 0;
+	for (int i = 0; i < n; i++) {
+		if (census[2 * i] == GI_WARM_COMPOSE) continue;
+		GiRayKernel kernel = (GiRayKernel)census[2 * i];
+		GiRayFlags f = census[2 * i + 1];
+		if (!(f & GI_RAY_ACTORS) || (kernel != GI_DIFFUSE_KERNEL && kernel != GI_RESERVOIR_KERNEL && kernel != GI_RESERVOIR_HISTORY_KERNEL) ||
+		    (f & deferred) != (giRayVariantFlags(kernel, on) & deferred))
+			continue;
+		const GiRayFlags views[2] = {shade | feet, shade};
+		for (int v = 0; v < 2; v++) {
+			GiRayFlags x = giRayVariantFlags(kernel, f | views[v]);
+			bool known = x == f;
+			for (int j = 0; j < m && !known; j++) known = out[2 * j] == (uint64_t)kernel && out[2 * j + 1] == x;
+			if (!known && m < GI_WARM_MAX) {
+				out[2 * m] = kernel;
+				out[2 * m + 1] = x;
+				m++;
+			}
+		}
+	}
+	return m;
 }
 
 int main(int argc, char **argv) {
@@ -451,15 +489,29 @@ int main(int argc, char **argv) {
 			} else if (!strcmp(step, "census")) {
 				// how many pipelines each quality level's settings can ask for beyond the preparation (GiWarmUp.features)
 				uint64_t out[2 * GI_WARM_MAX];
+				// (and how many of them the entities' two default-on test switches add: entityShade, playerFeet)
 				for (int l = 1; l <= 4; l++) {
 					for (int off = 0; off <= 1; off++) {
 						uint32_t features = levelFeatures(l);
 						if (off) features &= ~(GI_WARM_YOUNG | GI_WARM_YOUNG_SKIP);
+						int without = mc_gipixel_warm_census(features & ~(GI_WARM_ACTOR_SHADE | GI_WARM_PLAYER_FEET), MTLPixelFormatRGBA16Float, out);
 						int n = mc_gipixel_warm_census(features, MTLPixelFormatRGBA16Float, out), rays = 0;
+						check(n < GI_WARM_MAX, "a level's census fits the warm-up's list");
 						for (int i = 0; i < n; i++) rays += out[2 * i] != GI_WARM_COMPOSE;
-						printf("CENSUS %s%s: %d later pipelines (%d ray, %d composition)\n", levelNames[l], off ? " (catch-up off)" : "", n, rays, n - rays);
+						printf("CENSUS %s%s: %d later pipelines (%d ray, %d composition; %d for the entities' shadow and feet switches)\n", levelNames[l],
+						       off ? " (catch-up off)" : "", n, rays, n - rays, n - without);
 					}
 				}
+				// the title screen's warm-up lists every level's (and its own the other way, launch=): all of them fit its list
+				static uint64_t all[2 * GI_WARM_MAX];
+				int total = 0;
+				for (int l = 1; l <= 4; l++)
+					for (int off = 0; off <= 1; off++) {
+						int n = mc_gipixel_warm_census(levelFeatures(l) ^ (off ? GI_WARM_YOUNG | GI_WARM_YOUNG_SKIP : 0), MTLPixelFormatRGBA16Float, out);
+						for (int i = 0; i < n; i++) total = giWarmAdd(all, total, (uint32_t)out[2 * i], (GiRayFlags)out[2 * i + 1]);
+					}
+				check(total < GI_WARM_MAX, "every level's census fits the title screen's warm-up list");
+				printf("CENSUS every level, catch-up either way: %d distinct pipelines (the warm-up's list holds %d)\n", total, GI_WARM_MAX);
 			} else if (!strncmp(step, "launch=", 7)) {
 				// "launch=L": the title screen's warm-up as the game starts it: every level and the A/B keys' other states (the light
 				// cache, shared bounces, the young clamp) behind level L's, at the high QoS (GIWARM_LOW=1: the low one)
@@ -753,11 +805,25 @@ int main(int argc, char **argv) {
 					if (one > worst) worst = one;
 					check(one < limit, "every census pipeline comes from the cache after the warm-up");
 				}
+				// what a frame with traced entities asks for besides (entityFrameRecords: not taken from the census)
+				static uint64_t frames[2 * GI_WARM_MAX];
+				int e = entityFrameRecords(features, out, n, frames);
+				double entityWorst = 0;
+				for (int i = 0; i < e; i++) {
+					t = ms();
+					buildRay(fresh, &(RayItem){"entity frame ray variant", (GiRayKernel)frames[2 * i], (GiRayFlags)frames[2 * i + 1]});
+					double one = ms() - t;
+					if (one > entityWorst) entityWorst = one;
+					if (one >= limit)
+						printf("ITEM not from the cache: kernel %llu flags %llx, %.0f ms\n", (unsigned long long)frames[2 * i], (unsigned long long)frames[2 * i + 1], one);
+					check(one < limit, "every pipeline a frame with traced entities asks for comes from the cache after the warm-up");
+				}
 				double rt = renderThreadPipelines(fresh, false, features);
 				check(rt < limit, "the render-thread pipelines come from the cache after the warm-up");
 				mc_gipixel_free(fresh);
-				printf("WARMED ok (%s%s): afterwards the preparation took %.0f ms, %d pipelines %.0f ms in all (worst %.1f ms), the render-thread ones %.1f ms (limit %.0f ms each)\n",
-				       levelNames[level], features & GI_WARM_YOUNG ? ", play" : "", prepMs, n, sum, worst, rt, limit);
+				printf("WARMED ok (%s%s): afterwards the preparation took %.0f ms, %d pipelines %.0f ms in all (worst %.1f ms), %d more a frame with entities "
+				       "asks for (worst %.1f ms), the render-thread ones %.1f ms (limit %.0f ms each)\n",
+				       levelNames[level], features & GI_WARM_YOUNG ? ", play" : "", prepMs, n, sum, worst, e, entityWorst, rt, limit);
 
 			} else {
 				check(0, "unknown step");

@@ -1044,6 +1044,8 @@ public final class GiWarmUp {
 			| (water && Live.b(GiTestKey.MIRROR_HISTORY, true) ? 1 << 25 : 0) | (Live.b(ShadePixelGi.PANE_LIGHT, true) ? 1 << 26 : 0)
 			| (cache ? 1 << 27 : 0)
 			| (cache && Live.b(ShadePixelGi.LIGHT_CACHE_BOUNCE, cache) ? 1 << 28 : 0)
-			| (ShadePixelGi.bounceScale() < 100 ? 1 << 29 : 0);
+			| (ShadePixelGi.bounceScale() < 100 ? 1 << 29 : 0)
+			| (actors && Live.b(ShadePixelGi.ENTITY_SHADE, true) ? 1 << 30 : 0)
+			| (actors && feature(GiBudget.PLAYER_LIGHT) && Live.b(ShadePixelGi.PLAYER_FEET, true) ? 1 << 31 : 0);
 	}
 }
