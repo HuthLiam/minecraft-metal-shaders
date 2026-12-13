@@ -42,6 +42,8 @@ public final class GiWarmUp {
 	static final String GATE = "mcopt.shade.ptgi.test.warmGate";
 	private static boolean configured, lowered, titleTried, archiveTried;
 	private static volatile boolean archiveOpen;
+	// A file read this session and not yet written anew (mcgiarchive.h); and the last warm-up stopped before it built its list
+	private static volatile boolean archiveRead, warmStopped;
 
 	private GiWarmUp() {}
 
@@ -780,6 +782,7 @@ public final class GiWarmUp {
 				}
 				running = false;
 				stopping = false;
+				warmStopped = stopped;
 				if (!stopped) {
 					if (failedCount > 0) System.err.println(String.format(Locale.ROOT, "[mcopt] PTGI shaders: ERROR: %d of %d pipelines failed to build (each named above): path tracing runs without the features that need them",
 						failedCount, total));
@@ -920,6 +923,7 @@ public final class GiWarmUp {
 			String hash = shaderHash();
 			String dir = frameSetPath().getParent().toString();
 			int r = (int) Native.ARCHIVE_OPEN.invokeExact(MemoryUtil.memAddress(stack.UTF8(dir)), MemoryUtil.memAddress(stack.UTF8(hash)));
+			archiveRead = r == 1;
 			archiveOpen = r != 0;
 			if (r == 0 || detailLog()) System.out.println("[mcopt] PTGI shaders: binary archive " + (r == 1 ? "read" : r == 2 ? "started" : "unavailable") + " (" + ARCHIVE + ")");
 		} catch (Throwable t) {
@@ -933,7 +937,10 @@ public final class GiWarmUp {
 	 * Writes the archive back if pipelines were added to it since it was read or last written (after a warm-up;
 	 * ShadePixelGi.close), once, a few seconds later and off the calling thread: requests meanwhile join that one write, and
 	 * one made while a warm-up runs is left to the warm-up's end. Before writing it waits (a while at most) for tracers
-	 * still being freed in the background (mc_gipixel_free), whose last builds add to it. Never throws.
+	 * still being freed in the background (mc_gipixel_free), whose last builds add to it. A file read this session is not
+	 * written while the last warm-up was stopped before its end: its rewrite keeps only what the session used, so a
+	 * stopped warm-up would leave the file with what it had got to; the file stays as read until a warm-up ends (what this
+	 * session compiled anew meanwhile is compiled again next time). Never throws.
 	 */
 	static synchronized void saveArchive() {
 		if (!archiveTried || saveScheduled) return;
@@ -943,13 +950,16 @@ public final class GiWarmUp {
 				synchronized (GiWarmUp.class) {
 					saveScheduled = false;
 					if (!archiveOpen || running) return; // (its end asks again)
+					if (archiveRead && warmStopped) return; // (a complete file kept rather than cut to a stopped warm-up's part)
 				}
 				int unused = (int) Native.FREES_WAIT.invokeExact(30_000);
 				int added = (int) Native.ARCHIVE_SAVE.invokeExact();
 				try (MemoryStack stack = MemoryStack.stackPush()) {
 					long out = stack.nmalloc(8, 4 * 8);
 					// (a file read this session is written anew from the pipelines the session used, mcgiarchive.h)
-					if ((int) Native.ARCHIVE_ANEW.invokeExact(out) != 0)
+					boolean anew = (int) Native.ARCHIVE_ANEW.invokeExact(out) != 0;
+					if (anew) archiveRead = false;
+					if (anew)
 						System.out.println(String.format(Locale.ROOT, "[mcopt] PTGI shaders: binary archive written anew from %.1f MB to %.1f MB (kept the %d pipelines this session used, %d added; %.1f s)",
 							MemoryUtil.memGetDouble(out), MemoryUtil.memGetDouble(out + 8), (int) MemoryUtil.memGetDouble(out + 16), added, MemoryUtil.memGetDouble(out + 24)));
 					else if (added > 0 && detailLog()) System.out.println("[mcopt] PTGI shaders: binary archive written (" + added + " pipelines added)");
