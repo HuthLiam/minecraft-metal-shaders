@@ -694,8 +694,10 @@ static void giRayRelease(GiRayPipeline *ray) {
 }
 // The per-machine binary archive (mcgiarchive.h), published once by the archive worker.
 static _Atomic(id<MTLBinaryArchive>) giArchive;
-static void giArchiveAddCompute(MTLComputePipelineDescriptor *desc);
-static bool giRayCreate(id<MTLDevice> device, GiRayPipeline *ray, id<MTLFunction> kernel, id<MTLFunction> cutout, id<MTLFunction> actorCutout, NSError **error) {
+static void giArchiveKeep(id desc, NSString *key, bool compiled);
+static NSString *giArchiveKey(uint32_t kind, uint64_t flags);
+// key: what identifies the pipeline for the archive (giArchiveKey; nil from a test fixture).
+static bool giRayCreate(id<MTLDevice> device, GiRayPipeline *ray, id<MTLFunction> kernel, id<MTLFunction> cutout, id<MTLFunction> actorCutout, NSString *key, NSError **error) {
 	if (!kernel || !cutout) return false;
 	MTLComputePipelineDescriptor *desc = [[MTLComputePipelineDescriptor new] autorelease];
 	desc.computeFunction = kernel;
@@ -710,7 +712,9 @@ static bool giRayCreate(id<MTLDevice> device, GiRayPipeline *ray, id<MTLFunction
 	                                                              reflection:nil error:NULL] : nil;
 	if (!ray->pipeline) {
 		ray->pipeline = [device newComputePipelineStateWithDescriptor:desc options:0 reflection:nil error:error];
-		if (archive && ray->pipeline) giArchiveAddCompute(desc);
+		if (archive && ray->pipeline) giArchiveKeep(desc, key, true);
+	} else {
+		giArchiveKeep(desc, key, false); // (taken from the archive: noted for its rewrite, mcgiarchive.h)
 	}
 	ray->alpha = [[ray->pipeline functionHandleWithFunction:cutout] retain];
 	if (actorCutout) ray->actorAlpha = [[ray->pipeline functionHandleWithFunction:actorCutout] retain];
@@ -878,7 +882,7 @@ static void giRayBuildVariant(GiPixel *s, GiRayVariant *v) {
 	id<MTLFunction> fn = [[s->rayLibrary newFunctionWithName:name constantValues:options error:&error] autorelease];
 	// (GI_RAY_PLAYER_FEET: the cutout that lets rays from under the player's feet through its model)
 	id<MTLFunction> actorCutout = (flags & GI_RAY_ACTORS) ? (flags & GI_RAY_PLAYER_FEET ? s->actorCutoutFeet : s->actorCutout) : nil;
-	if (((flags & GI_RAY_ACTORS) && !actorCutout) || !giRayCreate(s->device,&v->ray,fn,s->cutout,actorCutout,&error)) {
+	if (((flags & GI_RAY_ACTORS) && !actorCutout) || !giRayCreate(s->device,&v->ray,fn,s->cutout,actorCutout,giArchiveKey(kernel,flags),&error)) {
 		fprintf(stderr,"[mcopt] GI %s variant 0x%llx unavailable: %s\n",name.UTF8String,(unsigned long long)flags,error.localizedDescription.UTF8String ?: "missing function");
 		giRayRelease(&v->ray);
 		v->ray = (GiRayPipeline){0};
@@ -1290,7 +1294,7 @@ static void giComposeBuild(GiPixel *s, GiComposeVariant *v) {
 				pd.colorAttachments[1].pixelFormat = MTLPixelFormatRG11B10Float; // (the water bed's light, left alone)
 				pd.colorAttachments[1].writeMask = MTLColorWriteMaskNone;
 			}
-			v->pipeline = giArchiveRender(s->device, pd, &error);
+			v->pipeline = giArchiveRender(s->device, pd, giArchiveKey(0xffu, key), &error);
 		} else if (fn) {
 			v->pipeline = [s->device newComputePipelineStateWithFunction:fn error:&error];
 		}
@@ -1315,7 +1319,7 @@ static void giComposeBuild(GiPixel *s, GiComposeVariant *v) {
 		pd.fragmentFunction = fragment;
 		pd.colorAttachments[0].pixelFormat = format;
 		if (wet) pd.colorAttachments[1].pixelFormat = MTLPixelFormatRG11B10Float;
-		pipeline = giArchiveRender(s->device, pd, &error);
+		pipeline = giArchiveRender(s->device, pd, giArchiveKey(0xffu, key), &error);
 	}
 	if (!pipeline) fprintf(stderr, "[mcopt] GI compose: %s\n", error.localizedDescription.UTF8String);
 	v->pipeline = pipeline;

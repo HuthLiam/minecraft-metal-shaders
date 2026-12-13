@@ -57,6 +57,7 @@ public final class GiWarmUp {
 			ALSO = handle("mc_gipixel_warm_also", FunctionDescriptor.ofVoid(JAVA_LONG, JAVA_INT)),
 			ARCHIVE_OPEN = handle("mc_gipixel_archive_open", FunctionDescriptor.of(JAVA_INT, JAVA_LONG, JAVA_LONG)),
 			ARCHIVE_SAVE = handle("mc_gipixel_archive_save", FunctionDescriptor.of(JAVA_INT)),
+			ARCHIVE_ANEW = handle("mc_gipixel_archive_anew", FunctionDescriptor.of(JAVA_INT, JAVA_LONG)),
 			FREES_WAIT = handle("mc_gipixel_frees_wait", FunctionDescriptor.of(JAVA_INT, JAVA_INT)),
 			WARM_QOS = handle("mc_gipixel_warm_qos", FunctionDescriptor.ofVoid(JAVA_INT)),
 			WARM_GATE = handle("mc_gipixel_warm_gate", FunctionDescriptor.ofVoid(JAVA_INT)),
@@ -945,7 +946,14 @@ public final class GiWarmUp {
 				}
 				int unused = (int) Native.FREES_WAIT.invokeExact(30_000);
 				int added = (int) Native.ARCHIVE_SAVE.invokeExact();
-				if (added > 0 && detailLog()) System.out.println("[mcopt] PTGI shaders: binary archive written (" + added + " pipelines added)");
+				try (MemoryStack stack = MemoryStack.stackPush()) {
+					long out = stack.nmalloc(8, 4 * 8);
+					// (a file read this session is written anew from the pipelines the session used, mcgiarchive.h)
+					if ((int) Native.ARCHIVE_ANEW.invokeExact(out) != 0)
+						System.out.println(String.format(Locale.ROOT, "[mcopt] PTGI shaders: binary archive written anew from %.1f MB to %.1f MB (kept the %d pipelines this session used, %d added; %.1f s)",
+							MemoryUtil.memGetDouble(out), MemoryUtil.memGetDouble(out + 8), (int) MemoryUtil.memGetDouble(out + 16), added, MemoryUtil.memGetDouble(out + 24)));
+					else if (added > 0 && detailLog()) System.out.println("[mcopt] PTGI shaders: binary archive written (" + added + " pipelines added)");
+				}
 			} catch (Throwable e) {
 				// (the archive is only a cache)
 			}

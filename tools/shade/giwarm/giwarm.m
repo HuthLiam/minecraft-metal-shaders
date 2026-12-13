@@ -23,7 +23,15 @@
 //   switch=A,B   the warm-up at level A with the other levels behind, then a switch to B: B's pipelines must all be cached
 //   archive=DIR  open (or start) a binary archive in DIR (mcgiarchive.h): every later ray and composition pipeline names it
 //   build=L      a first world at level L without warm-up: the preparation, then every census pipeline one after another
-//   save         write the archive (pipelines added, file size)
+//   save[=grow]  write the archive (pipelines added, file size); with pipelines added since the last save it must be
+//                written (=grow: and the file must have grown)
+//   extra=N      after build=: the first N ray and the first N composition pipelines of ultra's census, one after another
+//                (what a session at another level adds)
+//   hits         every pipeline built since the archive was opened or last written came from it (none was added)
+//   resave=N     after build=: the first N pipelines of ultra's census, the archive written after each; none may fail
+//   fileok       the archive's file reads back as an archive (a new one, from the file)
+//   farrange     the world's distant range guides stay on through a warm-up probe's end, and go with the world's tracer
+//   cancelmid=L  a warm-up at level L stopped mid-compile ends as stopped within 10 s, and started again builds everything
 //   twice[=D]    whether a pipeline asked for while the same one compiles in another tracer (the warm-up's) compiles twice
 //   join=L[,N]   a cold first world (the needed-now gate's measure): the title screen's warm-up (N < 0: none, the warm-up
 //                starts behind the world's preparation, as an automatic join), N ms later the tracer's
@@ -303,12 +311,104 @@ int main(int argc, char **argv) {
 				int r = mc_gipixel_archive_open(step + 8, "giwarm");
 				printf("STEP archive %s (%d) %.0f ms\n", r == 1 ? "read from disk" : r == 2 ? "started empty" : "unavailable", r, ms() - t0);
 				check(r != 0, "binary archive opened");
-			} else if (!strcmp(step, "save")) {
-				int added = mc_gipixel_archive_save();
+			} else if (!strcmp(step, "save") || !strcmp(step, "save=grow")) {
 				struct stat st = {0};
 				stat(giArchiveFile.fileSystemRepresentation, &st);
-				printf("STEP save: %d pipelines added, file %.1f MB, %.0f ms\n", added, st.st_size / 1048576.0, ms() - t0);
+				long long before = st.st_size;
+				int counted = atomic_load(&giArchiveAdded), added = mc_gipixel_archive_save();
+				st.st_size = 0;
+				stat(giArchiveFile.fileSystemRepresentation, &st);
+				printf("STEP save: %d of %d pipelines added, file %.1f MB (was %.1f MB), %.0f ms\n", added, counted, st.st_size / 1048576.0, before / 1048576.0, ms() - t0);
+				double anew[4];
+				if (mc_gipixel_archive_anew(anew))
+					printf("STEP save: written anew from %.1f MB to %.1f MB, kept the %d pipelines this session used, %.1f s\n", anew[0], anew[1], (int)anew[2], anew[3]);
 				check(added >= 0, "binary archive written");
+				check(!counted || added > 0, "the pipelines added since the last save are written");
+				if (step[4]) check(st.st_size > before, "the file grew");
+			} else if (!strncmp(step, "extra=", 6) || !strncmp(step, "resave=", 7)) {
+				// the first N pipelines of ultra's census (a session at another level), with resave= the archive written after each
+				check(s != NULL, "extra= and resave= need build= first");
+				bool resave = step[0] == 'r';
+				uint64_t out[2 * GI_WARM_MAX];
+				int n = mc_gipixel_warm_census(levelFeatures(4), MTLPixelFormatRGBA16Float, out), want = atoi(strchr(step, '=') + 1), written = 0, failed = 0;
+				int misses = atomic_load(&giArchiveAdded);
+				// (extra=: the first N ray and the first N composition pipelines; resave=: the first N of the list)
+				for (int i = 0, rays = 0, composes = 0; i < n && (resave ? i < want : rays < want || composes < want); i++) {
+					bool compose = out[2 * i] == GI_WARM_COMPOSE;
+					if (!resave && (compose ? composes++ : rays++) >= want) continue;
+					if (compose) buildCompose(s, (uint32_t)out[2 * i + 1], "census composition");
+					else buildRay(s, &(RayItem){"census ray variant", (GiRayKernel)out[2 * i], out[2 * i + 1]});
+					if (!resave) continue;
+					int r = mc_gipixel_archive_save();
+					written += r > 0;
+					failed += r < 0;
+				}
+				if (resave) printf("STEP resave: %d of %d pipelines, %d writes, %d failed, %.0f ms\n", want < n ? want : n, n, written, failed, ms() - t0);
+				else printf("STEP extra: %d ray and %d composition pipelines of ultra's %d, %d not in the archive, %.0f ms\n", want, want, n, atomic_load(&giArchiveAdded) - misses, ms() - t0);
+				check(!failed, "every write of the archive succeeded");
+			} else if (!strcmp(step, "hits")) {
+				int misses = atomic_load(&giArchiveAdded);
+				printf("STEP hits: %d pipelines built since the archive was opened were not in it\n", misses);
+				check(misses == 0, "every pipeline came from the archive");
+			} else if (!strcmp(step, "fileok")) {
+				MTLBinaryArchiveDescriptor *d = [[MTLBinaryArchiveDescriptor new] autorelease];
+				d.url = [NSURL fileURLWithPath:giArchiveFile];
+				NSError *error = nil;
+				id<MTLBinaryArchive> a = [device newBinaryArchiveWithDescriptor:d error:&error];
+				struct stat st = {0};
+				stat(giArchiveFile.fileSystemRepresentation, &st);
+				printf("STEP fileok: file %.1f MB %s\n", st.st_size / 1048576.0, a ? "reads back" : error.localizedDescription.UTF8String ?: "unreadable");
+				check(a != nil && st.st_size > 0, "the archive's file reads back");
+				[a release];
+			} else if (!strcmp(step, "farrange")) {
+				// the world's distant range guides (mc_gipixel_far_range) through a warm-up probe's own tracer and its end
+				GiPixel *game = prepared(source);
+				mc_gipixel_far_range(game, 1);
+				mc_gipixel_warm_reset();
+				check(mc_gipixel_warm(NULL, source.UTF8String, levelFeatures(1), MTLPixelFormatRGBA16Float) == 1, "warm-up started");
+				double st[6];
+				do {
+					usleep(20000);
+					mc_gipixel_warm_status(st);
+				} while (st[0] == 1);
+				int after = mc_gipixel_far_range_guides();
+				printf("STEP farrange: the warm-up ended (state %d) in %.0f ms; the world's distant range guides %s after it\n", (int)st[0], ms() - t0, after ? "on" : "OFF");
+				check(after == 1, "a warm-up's end leaves the world's distant range guides on");
+				mc_gipixel_free(game);
+				check(mc_gipixel_far_range_guides() == 0, "freeing the world's tracer turns its guides off");
+				printf("FARRANGE ok: on through the warm-up's end, off with the world's tracer\n");
+			} else if (!strncmp(step, "cancelmid", 9)) {
+				// a warm-up stopped while its pipelines compile (not gated, as cancel): ends as stopped, soon, and runs again whole
+				int level = step[9] == '=' ? atoi(step + 10) : 2;
+				double st[6];
+				mc_gipixel_warm_reset();
+				check(mc_gipixel_warm(NULL, source.UTF8String, levelFeatures(level), MTLPixelFormatRGBA16Float) == 1, "warm-up started");
+				do {
+					usleep(10000);
+					mc_gipixel_warm_status(st);
+				} while (st[0] == 1 && st[4] + st[5] < 3);
+				check(st[0] == 1, "the warm-up still runs when it is stopped");
+				double asked = ms();
+				mc_gipixel_warm_cancel();
+				do {
+					usleep(10000);
+					mc_gipixel_warm_status(st);
+				} while (st[0] == 1 && ms() - asked < 20000);
+				double took = ms() - asked;
+				printf("STEP cancelmid (%s): stopped at %d of %d, ended (state %d) %.0f ms after the cancel\n", levelNames[level], (int)(st[4] + st[5]), (int)st[3], (int)st[0], took);
+				check(st[0] == 4, "a stopped warm-up ends as stopped, not done or failed");
+				// (the compiles already in Metal's hands finish first: 2.3 and 4.3 s measured cold; the whole list takes 30 s or more)
+				check(took < 10000, "a stopped warm-up ends within 10 s");
+				check(st[4] + st[5] < st[3], "a stopped warm-up leaves the rest of its list");
+				double again = ms();
+				mc_gipixel_warm_reset();
+				check(mc_gipixel_warm(NULL, source.UTF8String, levelFeatures(level), MTLPixelFormatRGBA16Float) == 1, "the warm-up starts again");
+				do {
+					usleep(20000);
+					mc_gipixel_warm_status(st);
+				} while (st[0] == 1);
+				printf("CANCELMID ok: started again, it ran to its end (state %d) in %.0f ms: %d of %d, %d failed\n", (int)st[0], ms() - again, (int)st[4], (int)st[3], (int)st[5]);
+				check(st[0] == 2 && st[4] == st[3] && st[5] == 0, "the warm-up started again builds everything");
 			} else if (!strncmp(step, "build=", 6)) {
 				// a first world at level L without a warm-up: the preparation, then every census pipeline, one after another
 				uint64_t out[2 * GI_WARM_MAX];
