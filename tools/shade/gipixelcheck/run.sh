@@ -334,6 +334,12 @@ if [ -z "${GI_TIMING_ONLY:-}" ]; then
     for lamps in 1 2 9 32; do
         step GI_PM_LAMPS=$lamps GI_PLAYER_MOTION_ONLY=1 GI_TIMING_ONLY=1 GI_HEIGHT=300 "$OUT/check" "$ROOT/metal/src/main/resources/mcopt/shade" 480 compute 2
     done
+    # Its noise: the box walking past the lamp (1 and 9 lamps) and standing with a swinging limb; at most 5% of the texels it
+    # restarts may be ones whose own light did not change (86% walking before), and the texels its shadow does not reach flicker
+    # no more than 1.25 times as much as while it stood (36 and 85 times before).
+    for walk in GI_PW_LAMPS=1 GI_PW_LAMPS=9 GI_PW_MODE=idle; do
+        step "$walk" GI_PW_SPURIOUS=.05 GI_PW_FLICKER=1.25 GI_PLAYER_WALK_ONLY=1 GI_TIMING_ONLY=1 GI_HEIGHT=300 "$OUT/check" "$ROOT/metal/src/main/resources/mcopt/shade" 480 compute 2
+    done
     # The player's sun shadow in first person (mcopt.shade.ptgi.test.playerSun): on the ground where two sun directions put
     # it, on the frame the model is set; none with the switch off or in third person.
     step GI_PLAYER_SUN_ONLY=1 GI_TIMING_ONLY=1 GI_HEIGHT=300 "$OUT/check" "$ROOT/metal/src/main/resources/mcopt/shade" 480 compute 2

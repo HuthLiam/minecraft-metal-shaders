@@ -585,6 +585,7 @@ static intptr_t waitForPreparation(McGiPreparation *job, char *err, int cap) {
 #include "pair.h"
 #endif
 #include "player.h"
+#include "playerwalk.h"
 #ifdef GI_MIRROR_MOBS_BASE
 // (to run GI_MIRROR_MOBS_ONLY against sources from before the mobs switch: it did not exist, so setting it does nothing)
 static void mc_gipixel_reflection_actors(GiPixel *s, int on) { (void)s; (void)on; }
@@ -1320,6 +1321,10 @@ int main(int argc, char **argv) {
 		}
 		if (getenv("GI_PLAYER_SUN_ONLY")) {
 			checkPlayerSun(s, g, &enc, scene, depth, p, cells, &gp);
+			return 0;
+		}
+		if (getenv("GI_PLAYER_WALK_ONLY")) {
+			checkPlayerWalk(s, g, &enc, scene, depth, p, cells, &gp);
 			return 0;
 		}
 		if (getenv("GI_PLAYER_MOTION_ONLY")) {
