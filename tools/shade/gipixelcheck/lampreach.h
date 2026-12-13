@@ -15,9 +15,10 @@
 //   sealed   one sealed lamp goes out after the scene has settled: the share of the wall's receivers whose history
 //            restarted on the publication (a history of at most 2 frames on the frame after it), and the change of the
 //            wall's mean light (none: the lamp is walled off). With the switch the share must be at most
-//            GI_LAMP_REACH_MAX (1%);
+//            GI_LAMP_REACH_MAX (1%), and without it at least half (else the edit never reached the trace);
 //   near     lightedits.h's switched lamp, in the room in view, is placed: frames until the receivers whose settled light
-//            changes by over 25% show 80% of the change as a group; with the switch no later than without it;
+//            changes by over 25% show 80% of the change as a group; with the switch no later than without it, and
+//            both within the frames shown;
 //   held     no edit: the frames are the same bit for bit with the switch off and on.
 enum { REACH_SETTLE = 160, REACH_AFTER = 64 };
 static const int reachSealed[5][3] = {{26, 8, 26}, {28, 20, 10}, {10, 22, 28}, {24, 6, 20}, {29, 9, 29}};
@@ -144,6 +145,10 @@ static void lampReach(GiPixel *s, GiState *g, Enc *enc, id<MTLTexture> scene, id
 		printf("LAMP_REACH switch %s: sealed lamp out: %.1f%% of the wall restarted, its light %+.2f%%; room lamp placed: 80%% of the change "
 		       "after %.1f frames\n", on ? "on " : "off", 100 * restarted[on], 100 * meanChange[on], reach80[on]);
 	check(identical, "lamp reach: without an edit the frames are the same bit for bit with the switch off and on");
+	// (the comparisons below hold only if the edits reach the trace: without the switch the sealed lamp restarts most of the
+	// view, and the room's lamp is followed within the frames shown)
+	check(restarted[0] >= .5, "lamp reach: without the switch a sealed lamp going out restarts most of the view (the edit reaches the trace)");
+	check(reach80[0] < REACH_AFTER && reach80[1] < REACH_AFTER, "lamp reach: the room's lamp placed is followed at all, with the switch and without");
 	check(restarted[1] <= most, "lamp reach: a sealed lamp going out restarts at most GI_LAMP_REACH_MAX of the view with the switch");
 	check(reach80[1] <= reach80[0] + .5, "lamp reach: the room's lamp is followed no later with the switch");
 	printf("PASS lamp reach: the sealed lamp restarts %.1f%% of the view (%.1f%% without the switch); the room's lamp reaches 80%% after "
