@@ -494,12 +494,13 @@ kernel void gi_pixel_trace(
 	float3 position = h.xyz / max(abs(h.w), 1e-8) * sign(h.w);
 	float3 local = position - p.grid.xyz, n = guide.normal;
 	int side = int(p.grid.w);
+	// (a waving leaf: its light from the face at rest, local; position stays the drawn point, which the motion vector, the
+	// entity history and the filter's guides follow, as the raster's depth does)
+	bool swayed = false;
 	if (guide.foliage && !guide.far && !guide.mirror) {
 		float3 rest = giFoliageRest(local, n, cells, side);
-		if (any(rest != local)) {
-			local = rest;
-			position = rest + p.grid.xyz;
-		}
+		swayed = any(rest != local);
+		local = rest;
 	}
 	int3 solid = int3(floor(local - n * .03)), air = int3(floor(local + n * .03));
 	bool valid = !guide.mirror && !guide.far && guide.coverage > 0 && z > 0 && abs(z - rasterDepth.read(raster).x) < 1e-7 && all(solid >= 0) &&
@@ -665,7 +666,8 @@ kernel void gi_pixel_trace(
 		float3 rasterNormal = n;
 		float3 origin = bodyFace ? giBodyFront(local, n) : giLeaveBody(local + n * .003, n, side, cells, scene, alpha, geometry, faces, actors);
 		// The reuse pass would test its neighbours' samples from the surface, inside the boxes: such a receiver keeps its own.
-		if (any(origin != local + n * .003)) reservoirs = false;
+		// (so does a waving leaf off its rest plane: the reuse pass takes the receiver from the drawn depth)
+		if (any(origin != local + n * .003) || swayed) reservoirs = false;
 		GiPortalGuide aperture = {};
 		if (GI_HAS_APERTURES && !guide.plant && p.sun.w > 0 && (any(p.sky.rgb > 0) || p.sun.w > 2.5))
 			aperture = giPortalGuide(origin, n, air, side, cells, portals);
@@ -915,7 +917,7 @@ kernel void gi_pixel_trace(
 		if (!guide.entity) {
 			signature = actorShadow;
 			if (valid && hasPrevious && !(last >> 16u) && (last & 65535u) != actorShadow) entityReject = true;
-			if (GI_ACTOR_SHADE && valid && hasPrevious) actorEdge = giActorShadowsMoved(position, p, actors);
+			if (GI_ACTOR_SHADE && valid && hasPrevious) actorEdge = giActorShadowsMoved(local + p.grid.xyz, p, actors);
 		}
 		currentEntity.write(uint4(signature), xy);
 	}

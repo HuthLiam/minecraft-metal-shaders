@@ -8,6 +8,8 @@
 // receiver took the face at rest, a face drawn inside the cube traced from inside it (its own face stopped the sun and
 // the sky: the leaf went dark) and one drawn more than .03 in front of it was no receiver (the raster's light). A stone
 // wall and the leaf wall at rest give the same frames as before (their hashes, printed for comparison across builds).
+// The camera holds still, so the motion vectors the trace writes for the wall (the compute filter's and MetalFX's) must
+// stay zero at every offset, as at rest: the light comes from the face at rest, the reprojection from the face drawn.
 enum { FS_WALL = 20 };
 static void fsScene(GiCell *cells, int n, int type, const float a[3]) {
 	memset(cells, 0, (size_t)n * n * n * sizeof(*cells));
@@ -29,9 +31,30 @@ static void fsScene(GiCell *cells, int n, int type, const float a[3]) {
 			}
 }
 typedef struct {
-	double raw, composed, valid;
+	double raw, composed, valid, motion;
 	uint64_t rawHash;
 } FsResult;
+// The largest motion vector (trace texels) over the wall's receivers in the trace's motion texture (RG16Float).
+static double fsMotion(Enc *enc, GiPixel *s, const bool *interior, const float *raw) {
+	id<MTLTexture> t = s->motion;
+	int w = (int)t.width, h = (int)t.height, pitch = (w * 4 + 255) & ~255, rw = s->renderW, rh = s->renderH;
+	id<MTLBuffer> b = [enc->ctx->device newBufferWithLength:(NSUInteger)pitch * h options:MTLResourceStorageModeShared];
+	id<MTLBlitCommandEncoder> c = [mc_frame_cmd(enc) blitCommandEncoder];
+	[c copyFromTexture:t sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0) sourceSize:MTLSizeMake(w, h, 1) toBuffer:b
+	   destinationOffset:0 destinationBytesPerRow:pitch destinationBytesPerImage:(NSUInteger)pitch * h];
+	[c endEncoding];
+	finish(enc);
+	double most = 0;
+	for (int y = 0; y < h && y < s->h; y++)
+		for (int x = 0; x < w && x < s->w; x++) {
+			int px = (int)((x + .5) * rw / s->w), py = (int)((y + .5) * rh / s->h);
+			if (!interior[px + py * rw] || raw[4 * ((size_t)y * s->w + x) + 3] < .5f) continue;
+			const _Float16 *v = (const _Float16 *)((const char *)b.contents + (size_t)y * pitch) + 2 * x;
+			most = fmax(most, hypot((double)v[0], (double)v[1]));
+		}
+	[b release];
+	return most;
+}
 // The wall's -X face drawn offset along its normal (x = FS_WALL - offset: above 0 in front of the cube, below 0 inside it), seen from the eye at (12.5, 14.5, 16.5) looking down +X.
 static FsResult fsRun(GiPixel *s, GiState *g, Enc *enc, id<MTLTexture> scene, id<MTLTexture> depth, GiPixelParams p, int n,
                       bool foliage, const float a[3], double offset) {
@@ -91,6 +114,7 @@ static FsResult fsRun(GiPixel *s, GiState *g, Enc *enc, id<MTLTexture> scene, id
 				rawCount++;
 			}
 		hash = trHash(raw, (size_t)s->w * s->h * 16) ^ (hash * 1099511628211ull);
+		if (f > 0) r.motion = fmax(r.motion, fsMotion(enc, s, interior, raw)); // (frame 0 starts the history: no motion)
 		free(raw);
 		if (f >= frames / 2) {
 			float *v = pixels(enc, scene);
@@ -142,16 +166,19 @@ static void foliageSwayTest(GiPixel *s, GiState *g, Enc *enc, id<MTLTexture> sce
 	for (size_t i = 0; i < sizeof offsets / sizeof *offsets; i++) {
 		r[i] = fsRun(s, g, enc, scene, depth, p, n, true, leaf, offsets[i]);
 		if (i == 0) rest = r[i];
-		printf("FOLIAGE SWAY leaf face %+.3f of a block %s its rest plane: valid %.3f, raw green %.4f (%.0f%% of at rest), composed green %.4f (%.0f%%)",
+		printf("FOLIAGE SWAY leaf face %+.3f of a block %s its rest plane: valid %.3f, raw green %.4f (%.0f%% of at rest), composed green %.4f (%.0f%%), "
+		       "largest motion %.5f texels",
 		       offsets[i], offsets[i] < 0 ? "inside" : "in front of", r[i].valid, r[i].raw, 100 * r[i].raw / rest.raw, r[i].composed,
-		       100 * r[i].composed / rest.composed);
+		       100 * r[i].composed / rest.composed, r[i].motion);
 		if (i == 0) printf(", raw frames %016llx", r[i].rawHash);
 		printf("\n");
 	}
 	check(rest.valid > .95 && rest.raw > .01, "the leaf wall at rest is traced");
+	check(stone.motion < 1e-3 && rest.motion < 1e-3, "a still camera gives the still walls no motion");
 	for (size_t i = 1; i < sizeof offsets / sizeof *offsets; i++) {
 		check(r[i].valid > rest.valid - .03, "a waving leaf stays a receiver");
 		check(fabs(r[i].raw / rest.raw - 1) < .05, "a waving leaf takes the traced light of its face at rest");
 		check(fabs(r[i].composed / rest.composed - 1) < .05, "a waving leaf composes the traced light of its face at rest");
+		check(r[i].motion <= rest.motion + 1e-3, "a waving leaf under a still camera has the motion of its face at rest (none)");
 	}
 }
