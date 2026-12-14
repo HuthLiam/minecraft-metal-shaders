@@ -79,6 +79,20 @@ What was tried for path-traced lighting and what came of it, one row each with i
 - Waving leaves with a moving camera and in rain.
 - The saved pipeline file's size after days of play.
 - A traced reflection on wet ground, and a sky-wide lightning flash.
+- At Quality the sample-sharing pass looks the light cache's key up a second time; handing over the slot would save the search. Not measured.
+
+## Known faults
+
+Confirmed by reading the code on 14 December 2026. None is fixed yet.
+
+| Fault | Where | Effect |
+|---|---|---|
+| A rough reflection whose history is exact black cuts every later sample to black | `gi_rough_temporal`, `ptgi_rough_reflections.metal`: the cap, the larger of the mean plus three spreads and twice the mean, is 0 for a black history, and the limit on history after an edit applies after the cap | A lamp lit in a dark room may never show in a rough metal floor; from a dim room it takes about a second. Quality and Ultra |
+| The rough reflections' pre-blur takes neighbours of any roughness on the same plane | The same file: neighbours are chosen by plane and face, the radius by the centre's roughness | A polished tile's reflection bleeds into a rough tile beside it |
+| The light cache's bounce refresh and the settled skip can align | `ptgi_pixel.metal`: an 8x8 tile's refresh is due every 16th frame, the skip drops a settled tile every other frame and does not look at the refresh | About half the settled tiles never trace on their refresh frame, so only other tiles' rays refresh their nodes |
+| The cached bounce light's daylight share divides by the luminance from before its rescale | `giCacheBounceRead`, `ptgi_cache.metal` | The share that the filter's history limit reads is off while the daylight level differs from the node's. The colour is right |
+| Hold frame rate gives a feature with no measured time its estimate | `GiBudget.cost` | It can drop the glass mirror in a view with no glass, then wait before a step that helps |
+| Captures keep ray flags 0 to 31 only | `giCaptureNotes`, `mcgipixel.m` | A capture does not say whether the light cache, the bounce split or the entity shadow flags were on |
 
 ## Notes by roadmap item
 

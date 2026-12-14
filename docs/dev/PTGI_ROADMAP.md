@@ -15,12 +15,21 @@ Status words:
 
 ## Next
 
-A proposed order. Each becomes an issue before work starts ([CONTRIBUTING.md](../../CONTRIBUTING.md)).
+A proposed order, in five stages. Each piece of work becomes an issue before it starts ([CONTRIBUTING.md](../../CONTRIBUTING.md)). A fix for a fault may change a default; new behaviour ships off, behind its own switch.
 
-1. **Light that answers a change at once (item 4).** After a lamp is removed, bounced light lingers for more than a second. The filter needs a signal of what changed; the game's own light levels were tried and do not give one.
-2. **Hardware below an M4 Pro (item 18).** Every measurement so far is from one M4 Pro. A base M3 or M4 needs its own numbers, and a default preset chosen by GPU and memory.
-3. **Lamps behind walls (items 3 and 5).** Most lamp samples go to lamps that a wall hides. Choosing lamps by sight lowered the filtered noise offline and waits for a look in the game.
-4. **The switches, seen in a world (phases 2 and 3).** Shafts, lit translucents, light through leaves, refraction, caustics and light detail pass their checks and have not been judged in play. The shared test world below would make that repeatable.
+| Stage | What | Why here | Done when |
+|---|---|---|---|
+| 1. Lose no light, measure honestly | Fix the [known faults](PTGI_FINDINGS.md#known-faults). Give the replay cache counters for each run and the full ray flags in captures. Build the shared test world below with fixed routes: a held view, a strafe, a fast turn, a lamp switched on and off | Small, checkable offline, and everything later is judged through them | A lamp lit in a dark room shows in a rough metal floor within 16 frames; paired runs agree within a known noise band |
+| 2. Slower Macs (item 18) | First measurements on a base M3 or M4; a default preset by GPU and memory; the frame-time spikes at Ultra | Every number so far is from one M4 Pro | Balanced holds 60 fps on the M4 Pro (1.7 ms away in a village at night); a measured target exists for a base chip |
+| 3. Lamps and visibility (items 3, 4, 5) | Keep whether a surface can see a lamp apart from the lamp's light. Skip shadow rays to lamps that full blocks hide. Answer a lamp change at once, by tracing the same sample under the old lamp and the new | Most lamp samples go to hidden lamps, and bounced light lingers for more than a second after a lamp is removed | Trace time falls in lamp-heavy scenes; light after a removed lamp settles in half the time, and walls the lamp does not reach stay steady |
+| 4. Light that stays with the world (item 2) | Two replay tests first: the trace time with the scattered ray skipped at every settled full-block receiver, and each receiver's cached light against its own converged light, by distance to a corner. Only if both pass: settled receivers take their indirect light from the light cache | The largest gain on offer, most of it while the view turns. Lamp light read from the cache saved nothing in the game, so this has to earn its place | The first test shows a saving worth the work, and the second shows corners keep their shade |
+| 5. The switches, seen in a world (phases 2 and 3) | Judge shafts, lit translucents, light through leaves, refraction, caustics and light detail in play. Try full-rate glass rays only beside lamps at Balanced | They pass their checks and have not been judged in play | Each is in a preset or set aside with a reason |
+
+Not planned:
+
+- Reordering rays or compacting long paths. The light cache already makes the tail of a settled path cheap.
+- Code paths of their own for the six face orientations. The filter already keys on exact planes, and exact face identity moved its error by under 3%.
+- Quality at 60 fps on an M4 Pro as a target. It needs 11 ms out of a 28 ms frame.
 
 ## Phase 1: make what exists dependable
 
