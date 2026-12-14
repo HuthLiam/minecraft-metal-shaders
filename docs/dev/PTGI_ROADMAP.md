@@ -41,6 +41,19 @@ The stages are the order of work from here, in five steps. A stage is not a phas
 | 4. Light that stays with the world | 2 | Two replay tests first: the trace time with the scattered ray skipped at every settled full-block receiver, and each receiver's cached light against its own converged light, by distance to a corner. Only if both pass: settled receivers take their indirect light from the light cache | The largest gain on offer, most of it while the view turns. Lamp light read from the cache saved nothing in the game, so this has to earn its place | The first test shows a saving worth the work, and the second shows corners keep their shade |
 | 5. The switches, seen in a world | 4, 6, 9, 13, 14 | Judge shafts, lit translucents, light through leaves, refraction, caustics and light detail in play. Try full-rate glass rays only beside placed lights at Balanced | They pass their checks and have not been judged in play | Each is in a preset or set aside with a reason |
 
+### The known faults in stage 1
+
+Six faults are confirmed in the code and not yet fixed. All six were found by reading the code; none has been reported from play. In the order a player would notice them:
+
+1. **A light placed in a dark room may never show in a rough metal floor** (item 8; Quality and Ultra). The only one that loses light outright, so it comes first.
+2. **A polished tile's reflection bleeds into a rough tile beside it** (item 8). It shows where two metals meet.
+3. **Hold frame rate can drop a feature that costs nothing** (item 18). It is off by default, but it is the setting a slower Mac relies on, so stage 2 waits for it.
+4. **In a held view, about half the settled tiles skip their turn to refresh the light cache** (item 2). Nothing looks wrong; cached light follows a change more slowly than it should.
+5. **The daylight share of cached light is off at dawn, at dusk and in rain** (item 2). The colour is right; only the length of history kept is affected.
+6. **Captures do not record every setting.** No effect in play. It weakens offline comparisons, which every later stage is judged by.
+
+Where each sits in the code, and what it does there: [PTGI_FINDINGS.md](PTGI_FINDINGS.md#known-faults).
+
 ## Phase 1: make what exists dependable
 
 Everything later is judged through the noise floor and the frame budget, so these come first.
