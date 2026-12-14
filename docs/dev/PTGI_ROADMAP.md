@@ -13,17 +13,19 @@ Status words:
 - **Part**: some of it is in a preset, the rest is open.
 - **Open**: not started.
 
+"Lamp" in these notes means any placed block that gives light (a torch, a lantern, a glowing block), not only the redstone lamp.
+
 ## Next
 
 A proposed order, in five stages. Each piece of work becomes an issue before it starts ([CONTRIBUTING.md](../../CONTRIBUTING.md)). A fix for a fault may change a default; new behaviour ships off, behind its own switch.
 
 | Stage | What | Why here | Done when |
 |---|---|---|---|
-| 1. Lose no light, measure honestly | Fix the [known faults](PTGI_FINDINGS.md#known-faults). Give the replay cache counters for each run and the full ray flags in captures. Build the shared test world below with fixed routes: a held view, a strafe, a fast turn, a lamp switched on and off | Small, checkable offline, and everything later is judged through them | A lamp lit in a dark room shows in a rough metal floor within 16 frames; paired runs agree within a known noise band |
+| 1. Lose no light, measure honestly | Fix the [known faults](PTGI_FINDINGS.md#known-faults). Give the replay cache counters for each run and the full ray flags in captures. Build the shared test world below with fixed routes: a held view, a strafe, a fast turn, a placed light switched on and off | Small, checkable offline, and everything later is judged through them | A light placed in a dark room shows in a rough metal floor within 16 frames; paired runs agree within a known noise band |
 | 2. Slower Macs (item 18) | First measurements on a base M3 or M4; a default preset by GPU and memory; the frame-time spikes at Ultra | Every number so far is from one M4 Pro | Balanced holds 60 fps on the M4 Pro (1.7 ms away in a village at night); a measured target exists for a base chip |
-| 3. Lamps and visibility (items 3, 4, 5) | Keep whether a surface can see a lamp apart from the lamp's light. Skip shadow rays to lamps that full blocks hide. Answer a lamp change at once, by tracing the same sample under the old lamp and the new | Most lamp samples go to hidden lamps, and bounced light lingers for more than a second after a lamp is removed | Trace time falls in lamp-heavy scenes; light after a removed lamp settles in half the time, and walls the lamp does not reach stay steady |
+| 3. Placed lights and visibility (items 3, 4, 5) | For placed lights (torches, lanterns, glowing blocks): keep whether a surface can see a light apart from the light it gives. Skip shadow rays to lights that full blocks hide. Answer a placed or removed light at once, by tracing the same sample with and without it | Most samples of placed lights go to hidden ones, and bounced light lingers for more than a second after one is removed | Trace time falls in scenes with many placed lights; light after a removed one settles in half the time, and walls it does not reach stay steady |
 | 4. Light that stays with the world (item 2) | Two replay tests first: the trace time with the scattered ray skipped at every settled full-block receiver, and each receiver's cached light against its own converged light, by distance to a corner. Only if both pass: settled receivers take their indirect light from the light cache | The largest gain on offer, most of it while the view turns. Lamp light read from the cache saved nothing in the game, so this has to earn its place | The first test shows a saving worth the work, and the second shows corners keep their shade |
-| 5. The switches, seen in a world (phases 2 and 3) | Judge shafts, lit translucents, light through leaves, refraction, caustics and light detail in play. Try full-rate glass rays only beside lamps at Balanced | They pass their checks and have not been judged in play | Each is in a preset or set aside with a reason |
+| 5. The switches, seen in a world (phases 2 and 3) | Judge shafts, lit translucents, light through leaves, refraction, caustics and light detail in play. Try full-rate glass rays only beside placed lights at Balanced | They pass their checks and have not been judged in play | Each is in a preset or set aside with a reason |
 
 Not planned:
 
